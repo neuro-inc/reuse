@@ -2,6 +2,42 @@
 
 This repository contains shared GitHub Actions and reusable workflows.
 
+## Docker image vulnerability reports
+
+Use `.github/actions/trivy-image-scan` on an Ubuntu runner after building and
+loading the image into Docker, before uploading the image artifact for release:
+
+```yaml
+- name: Report image vulnerabilities
+  uses: neuro-inc/reuse/.github/actions/trivy-image-scan@<reviewed-commit-sha>
+  with:
+    image: service:latest
+    artifact-name: trivy-service
+```
+
+The action scans the local image only, including OS and application dependencies,
+all severities, and vulnerabilities without a fix. Findings do not fail the job;
+scanner and report-generation failures do, so missing reports are visible.
+It adds severity counts to the job summary, prints the text report, and retains
+JSON, SARIF, and text artifacts for 30 days. SARIF is downloadable; uploading it
+to GitHub Code Scanning is not required and no `security-events: write` permission
+or GitHub Advanced Security subscription is needed.
+
+Call this action from the existing image-build job to inherit the caller's branch
+policy: PR checks, pushes to `master`, matching version tags, and nightly CI.
+PRs and schedules only build/test/report; existing release/deploy conditions stay
+in control of publication. Do not add feature-branch push or deployment triggers.
+`platform-admin` and `platform-apps` keep their existing broader PR filters.
+`platform-infra` keeps its separate master/dev and version-tag release workflow.
+
+The Trivy installer and artifact action are pinned to commits; the scanner is
+pinned to v0.77.0. Publish this shared action before rolling out service callers,
+and pin callers to the reviewed shared-action commit.
+
+Run `python3 -m unittest discover -s tests -p test_trivy_image_scan.py` to test the
+report-only policy, severity summary, and scanner failure handling. The dedicated
+GitHub workflow also builds and scans a real Docker image.
+
 ## GHCR image cleanup
 
 The `cleanup-ghcr-images` composite action removes expired temporary image graphs from explicit GHCR organization packages.
