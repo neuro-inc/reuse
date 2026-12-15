@@ -1,0 +1,37 @@
+---
+name: Report image vulnerabilities
+description: Scan a locally built Docker image and publish report-only Trivy results
+inputs:
+  image:
+    description: Local Docker image reference, including its tag
+    required: true
+  artifact-name:
+    description: Unique report artifact name within the workflow run
+    required: true
+runs:
+  using: composite
+  steps:
+  - name: Prepare report directory
+    id: reports
+    shell: bash
+    run: echo "path=$(mktemp -d "$RUNNER_TEMP/trivy-reports.XXXXXX")" >> "$GITHUB_OUTPUT"
+  - name: Install Trivy
+    uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567   # v0.3.1
+    with:
+      version: v0.77.0
+      cache: true
+  - name: Scan image and generate reports
+    shell: bash
+    env:
+      SCAN_IMAGE: ${{ inputs.image }}
+      REPORT_DIR: ${{ steps.reports.outputs.path }}
+      ACTION_PATH: ${{ github.action_path }}
+    run: bash "$ACTION_PATH/scan.sh"
+  - name: Upload vulnerability reports
+    if: ${{ always() && steps.reports.outputs.path != '' }}
+    uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
+    with:
+      name: ${{ inputs.artifact-name }}
+      path: ${{ steps.reports.outputs.path }}
+      if-no-files-found: warn
+      retention-days: 30
