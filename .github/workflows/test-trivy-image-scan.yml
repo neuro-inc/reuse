@@ -1,16 +1,17 @@
+---
 name: Test Trivy image reporting
 on:
   pull_request:
     paths:
-      - .github/actions/trivy-image-scan/**
-      - .github/workflows/test-trivy-image-scan.yml
-      - tests/test_trivy_image_scan.py
+    - .github/actions/trivy-image-scan/**
+    - .github/workflows/test-trivy-image-scan.yml
+    - tests/test_trivy_image_scan.py
   push:
     branches: [master]
     paths:
-      - .github/actions/trivy-image-scan/**
-      - .github/workflows/test-trivy-image-scan.yml
-      - tests/test_trivy_image_scan.py
+    - .github/actions/trivy-image-scan/**
+    - .github/workflows/test-trivy-image-scan.yml
+    - tests/test_trivy_image_scan.py
 permissions:
   contents: read
 jobs:
@@ -18,13 +19,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - name: Test reporting policy and failures
-        run: python3 -m unittest discover -s tests -p test_trivy_image_scan.py
-      - name: Build smoke-test image
-        run: printf 'FROM alpine:3.21\n' | docker build -t trivy-smoke:latest -
-      - name: Scan smoke-test image
-        uses: ./.github/actions/trivy-image-scan
-        with:
-          image: trivy-smoke:latest
-          artifact-name: trivy-smoke-report
+    - uses: actions/checkout@v4
+    - name: Test reporting policy and failures
+      run: python3 -m unittest discover -s tests -p test_trivy_image_scan.py
+    - name: Build smoke-test image
+      run: printf 'FROM alpine:3.21\n' | docker build -t trivy-smoke:latest -
+    - name: Scan smoke-test image
+      uses: ./.github/actions/trivy-image-scan
+      with:
+        image: trivy-smoke:latest
+        artifact-name: trivy-smoke-report
