@@ -39,7 +39,7 @@ jobs:
     if: inputs.environment == 'dev'
     steps:
     - name: Create Terraform Cloud run
-      uses: neuro-inc/terraform-cloud-run-action@v25.4.0
+      uses: neuro-inc/terraform-cloud-run-action@v26.12.0
       with:
         token: ${{ secrets.tf_api_token }}
         workspace: ${{ fromJSON(inputs.dev_workspace).workspace }}
@@ -59,7 +59,7 @@ jobs:
         item: ${{ fromJSON(inputs.prod_workspaces) }}
     steps:
     - name: Create Terraform Cloud run
-      uses: neuro-inc/terraform-cloud-run-action@v25.4.0
+      uses: neuro-inc/terraform-cloud-run-action@v26.12.0
       with:
         token: ${{ secrets.tf_api_token }}
         workspace: ${{ matrix.item.workspace }}
