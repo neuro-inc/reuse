@@ -107,3 +107,33 @@ PYTHONPATH=.github/actions/cleanup-ghcr-images python3 -m unittest discover -s t
 python3 -m pip install mypy==1.18.2
 python3 -m mypy
 ```
+
+## Deploy branches for Argo CD
+
+Call `.github/workflows/deploy-branch.yaml` after releasing the charts.
+It writes `charts/<chart>/` and `release.json` to `deploy-<environment>`.
+`environment` is `development` or `production`. Development skips commits
+behind the tip of `default_branch` (default `master`) and fails if that
+branch is missing. Production can publish an older release. Runs for one
+environment of a repository do not overlap, and the job stops after 35
+minutes.
+
+```yaml
+jobs:
+  deploy:
+    needs: release
+    permissions:
+      contents: write
+      packages: read
+      statuses: read
+    uses: neuro-inc/reuse/.github/workflows/deploy-branch.yaml@<commit-sha>
+    with:
+      environment: development
+      helm_charts: api, worker
+      version: ${{ needs.release.outputs.version }}
+```
+
+Use the same chart names and `helm_chart_repo_prefix` as the release job.
+By default, sync manually in Argo CD. To wait for each
+`continuous-delivery/<chart>-<environment>` status, set `wait: true` and
+`argo_status_creator` to the Argo CD GitHub App login ending in `[bot]`.
