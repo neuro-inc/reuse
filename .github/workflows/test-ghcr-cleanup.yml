@@ -6,6 +6,7 @@ on:
     paths:
     - .github/actions/cleanup-ghcr-images/**
     - .github/actions/prepare-release/**
+    - .github/actions/publish-deploy-branch/**
     - .github/workflows/test-ghcr-cleanup.yml
     - .github/workflows/release-service.yaml
     - tests/**
@@ -14,6 +15,7 @@ on:
     paths:
     - .github/actions/cleanup-ghcr-images/**
     - .github/actions/prepare-release/**
+    - .github/actions/publish-deploy-branch/**
     - .github/workflows/test-ghcr-cleanup.yml
     - .github/workflows/release-service.yaml
     - tests/**
@@ -31,7 +33,7 @@ jobs:
         python-version: '3.12'
     - name: Test automation safeguards
       env:
-        PYTHONPATH: .github/actions/cleanup-ghcr-images:.github/actions/prepare-release
+        PYTHONPATH: .github/actions/cleanup-ghcr-images:.github/actions/prepare-release:.github/actions/publish-deploy-branch
       run: python3 -m unittest discover -s tests -p 'test_*.py'
     - name: Check types
       run: |

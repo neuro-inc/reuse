@@ -1,0 +1,60 @@
+---
+name: Publish deploy branch
+description: Publish Helm charts to Git or wait for Argo CD statuses.
+inputs:
+  command:
+    description: Run publish or wait.
+    default: publish
+  environment:
+    description: Development or production environment.
+    required: true
+  charts:
+    description: Chart names separated by spaces, commas, or newlines.
+    required: true
+  directory:
+    description: Directory containing the chart archives to publish.
+  version:
+    description: Chart and application version to publish.
+  default_branch:
+    description: Source branch for development.
+    default: master
+  revision:
+    description: Deployment revision to wait for.
+outputs:
+  deploy:
+    description: Whether a deployment revision is available.
+    value: ${{ steps.release.outputs.deploy }}
+  revision:
+    description: Published or reused deployment revision.
+    value: ${{ steps.release.outputs.revision }}
+runs:
+  using: composite
+  steps:
+  - id: release
+    shell: bash
+    env:
+      COMMAND: ${{ inputs.command }}
+      ENVIRONMENT: ${{ inputs.environment }}
+      CHARTS: ${{ inputs.charts }}
+      DIRECTORY: ${{ inputs.directory }}
+      VERSION: ${{ inputs.version }}
+      DEFAULT_BRANCH: ${{ inputs.default_branch }}
+      REVISION: ${{ inputs.revision }}
+    run: |
+      script="$GITHUB_ACTION_PATH/publish_deploy_branch.py"
+      read -ra charts <<< "$(printf '%s' "$CHARTS" | tr ',\n\r' ' ')"
+      case "$COMMAND" in
+        publish)
+          python3 "$script" publish --environment "$ENVIRONMENT" \
+            --directory "${DIRECTORY:?}" --charts "${charts[@]}" \
+            --version "${VERSION:?}" --default-branch "$DEFAULT_BRANCH"
+          ;;
+        wait)
+          contexts=()
+          for chart in "${charts[@]}"; do
+            contexts+=(--context "continuous-delivery/$chart-$ENVIRONMENT")
+          done
+          python3 "$script" wait --revision "$REVISION" "${contexts[@]}"
+          ;;
+        *) exit 1 ;;
+      esac
