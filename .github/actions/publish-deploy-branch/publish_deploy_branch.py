@@ -140,15 +140,16 @@ def publish(
         return revision
 
 
-def wait_for_rollout(revision: str, context: str, timeout: int = 1200) -> None:
+def wait_for_rollout(revision: str, context: str, deadline: float) -> None:
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("The deployment revision is invalid.")
     creator = os.environ.get("ARGO_STATUS_CREATOR", "")
     if not creator.endswith("[bot]"):
         raise ValueError("ARGO_STATUS_CREATOR must identify the Argo CD bot.")
     repository = os.environ["GITHUB_REPOSITORY"]
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    first_read = True
+    while first_read or time.monotonic() < deadline:
+        first_read = False
         pages = json.loads(
             command(
                 "gh",
@@ -171,7 +172,10 @@ def wait_for_rollout(revision: str, context: str, timeout: int = 1200) -> None:
                     f"Argo CD reported a failure for {context}."
                 )
             break
-        time.sleep(15)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(15, remaining))
     raise TimeoutError(f"Argo CD did not confirm {context} before timeout.")
 
 
@@ -194,8 +198,9 @@ def main() -> None:
     wait.add_argument("--timeout", type=int, default=1200)
     args = parser.parse_args()
     if args.action == "wait":
+        deadline = time.monotonic() + args.timeout
         for context in args.context:
-            wait_for_rollout(args.revision, context, args.timeout)
+            wait_for_rollout(args.revision, context, deadline)
         return
     revision = publish(
         args.directory,
