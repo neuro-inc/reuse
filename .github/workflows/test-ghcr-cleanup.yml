@@ -9,6 +9,7 @@ on:
     - .github/actions/publish-deploy-branch/**
     - .github/workflows/test-ghcr-cleanup.yml
     - .github/workflows/release-service.yaml
+    - .github/workflows/deploy-branch.yaml
     - tests/**
     - pyproject.toml
   pull_request:
@@ -18,6 +19,7 @@ on:
     - .github/actions/publish-deploy-branch/**
     - .github/workflows/test-ghcr-cleanup.yml
     - .github/workflows/release-service.yaml
+    - .github/workflows/deploy-branch.yaml
     - tests/**
     - pyproject.toml
   workflow_dispatch:

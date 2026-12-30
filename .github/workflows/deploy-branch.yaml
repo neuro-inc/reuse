@@ -1,0 +1,104 @@
+---
+name: Deploy branch
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      helm_charts:
+        description: Chart names separated by spaces, commas, or newlines.
+        type: string
+        required: true
+      helm_chart_repo_prefix:
+        type: string
+        default: ''
+      version:
+        type: string
+        required: true
+      default_branch:
+        type: string
+        default: master
+      wait:
+        type: boolean
+        default: false
+      argo_status_creator:
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+  packages: read
+  statuses: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    concurrency:
+      group: deploy-branch-${{ github.repository }}-${{ inputs.environment }}
+      cancel-in-progress: false
+    steps:
+    - name: Checkout commit
+      uses: actions/checkout@v4
+    - name: Install Helm
+      uses: azure/setup-helm@v4
+      with:
+        version: v3.14.0
+    - name: Log in to ghcr.io
+      shell: bash
+      env:
+        CR_TOKEN: ${{ github.token }}
+      run: |
+        printf '%s' "$CR_TOKEN" | helm registry login ghcr.io \
+          -u x-access-token --password-stdin
+    - name: Pull release charts
+      shell: bash
+      env:
+        CHARTS: ${{ inputs.helm_charts }}
+        PREFIX: ${{ inputs.helm_chart_repo_prefix }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        repo="oci://ghcr.io/neuro-inc/helm-charts$PREFIX"
+        mkdir -p "$RUNNER_TEMP/charts"
+        read -ra charts <<< "$(printf '%s' "$CHARTS" | tr ',\n\r' ' ')"
+        for chart in "${charts[@]}"; do
+          helm pull "$repo/$chart" --version "$VERSION" \
+            --destination "$RUNNER_TEMP/charts"
+        done
+    - name: Publish deployment revision
+      id: publish
+      uses: >-
+        neuro-inc/reuse/.github/actions/publish-deploy-branch@6c2fe5c8cf6444cb42ca6305f3de71759c896b48
+      with:
+        environment: ${{ inputs.environment }}
+        charts: ${{ inputs.helm_charts }}
+        directory: ${{ runner.temp }}/charts
+        version: ${{ inputs.version }}
+        default_branch: ${{ inputs.default_branch }}
+    - name: Summarize deployment
+      if: inputs.wait == false
+      shell: bash
+      env:
+        ENVIRONMENT: ${{ inputs.environment }}
+        REVISION: ${{ steps.publish.outputs.revision }}
+      run: |
+        {
+          echo "Branch: deploy-$ENVIRONMENT"
+          echo "Revision: ${REVISION:-skipped (stale source)}"
+          if [[ -n "$REVISION" ]]; then
+            echo "Sync the application in Argo CD"
+          fi
+        } >> "$GITHUB_STEP_SUMMARY"
+    - name: Wait for Argo CD
+      if: inputs.wait && steps.publish.outputs.deploy == 'true'
+      uses: >-
+        neuro-inc/reuse/.github/actions/publish-deploy-branch@6c2fe5c8cf6444cb42ca6305f3de71759c896b48
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARGO_STATUS_CREATOR: ${{ inputs.argo_status_creator }}
+      with:
+        command: wait
+        environment: ${{ inputs.environment }}
+        charts: ${{ inputs.helm_charts }}
+        revision: ${{ steps.publish.outputs.revision }}
