@@ -240,10 +240,14 @@ class RolloutTests(unittest.TestCase):
             )
         )
         self.api = self.enterContext(patch.object(release, "command"))
-        self.enterContext(patch.object(time, "sleep"))
+        self.now = 0.0
+        self.enterContext(patch.object(time, "sleep", side_effect=self.sleep))
         self.enterContext(
-            patch.object(time, "monotonic", side_effect=[0, 0, 2])
+            patch.object(time, "monotonic", side_effect=lambda: self.now)
         )
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
 
     def status(
         self,
@@ -258,7 +262,55 @@ class RolloutTests(unittest.TestCase):
         }
 
     def wait(self) -> None:
-        release.wait_for_rollout(self.revision, self.context, timeout=1)
+        release.wait_for_rollout(self.revision, self.context, deadline=1)
+
+    def test_shared_deadline(self) -> None:
+        argv = [
+            "script",
+            "wait",
+            "--revision",
+            self.revision,
+            "--context",
+            self.context,
+            "--context",
+            "worker",
+            "--timeout",
+            "60",
+        ]
+        reads = []
+
+        def command(*args: str) -> str:
+            reads.append(self.now)
+            if self.now >= 45:
+                return json.dumps([[self.status("success")]])
+            return "[]"
+
+        self.api.side_effect = command
+        with patch.object(sys, "argv", argv):
+            with self.assertRaisesRegex(TimeoutError, "worker"):
+                release.main()
+        self.assertEqual(reads, [0, 15, 30, 45, 45])
+        self.assertEqual(self.now, 60)
+
+    def test_success_after_deadline(self) -> None:
+        self.api.return_value = json.dumps([[self.status("success")]])
+        release.wait_for_rollout(self.revision, self.context, deadline=-1)
+        self.api.assert_called_once()
+        self.assertEqual(self.now, 0)
+
+    def test_missing_status_after_deadline(self) -> None:
+        self.api.return_value = "[]"
+        with self.assertRaisesRegex(TimeoutError, self.context):
+            release.wait_for_rollout(self.revision, self.context, deadline=-1)
+        self.api.assert_called_once()
+        self.assertEqual(self.now, 0)
+
+    def test_short_final_sleep(self) -> None:
+        self.api.return_value = "[]"
+        with self.assertRaises(TimeoutError):
+            release.wait_for_rollout(self.revision, self.context, deadline=17)
+        self.assertEqual(self.now, 17)
+        self.assertEqual(self.api.call_count, 2)
 
     def test_exact_revision_success(self) -> None:
         self.api.return_value = json.dumps([[self.status("success")]])
@@ -320,7 +372,7 @@ class RolloutTests(unittest.TestCase):
 
     def test_invalid_revision(self) -> None:
         with self.assertRaises(ValueError):
-            release.wait_for_rollout("development", self.context)
+            release.wait_for_rollout("development", self.context, deadline=1)
         self.api.assert_not_called()
 
     def test_wait_for_each_context(self) -> None:
