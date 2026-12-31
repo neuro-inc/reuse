@@ -196,6 +196,111 @@ class PublishTests(unittest.TestCase):
             release.publish(self.root, "production", ["api"], "1.2.3")
         )
 
+    def production(self, version: str) -> str:
+        self.package("api", version)
+        revision = release.publish(self.root, "production", ["api"], version)
+        assert revision is not None
+        return revision
+
+    def test_first_production_release(self) -> None:
+        revision = self.production("26.12.0")
+        self.assertEqual(
+            release.remote_revision("refs/heads/deploy-production"), revision
+        )
+
+    def test_older_production_release(self) -> None:
+        first = self.production("26.12.10")
+        with self.assertRaisesRegex(RuntimeError, r"26\.12\.9.*26\.12\.10"):
+            self.production("26.12.9")
+        self.assertEqual(
+            release.remote_revision("refs/heads/deploy-production"), first
+        )
+
+    def test_equal_production_release(self) -> None:
+        first = self.production("26.12.0")
+        self.assertEqual(
+            release.publish(self.root, "production", ["api"], "26.12.0"),
+            first,
+        )
+        self.git("commit", "--allow-empty", "-qm", "New source")
+        second = self.production("26.12.0")
+        self.assertEqual(self.git("rev-parse", f"{second}^"), first)
+
+    def test_newer_production_release(self) -> None:
+        first = self.production("26.9.12")
+        second = self.production("26.10.0")
+        self.assertEqual(self.git("rev-parse", f"{second}^"), first)
+
+    def test_production_accepts_next_month(self) -> None:
+        first = self.production("26.11.9")
+        second = self.production("26.12.0")
+        self.assertEqual(self.git("rev-parse", f"{second}^"), first)
+        self.assertEqual(
+            release.remote_revision("refs/heads/deploy-production"), second
+        )
+
+    def test_production_rejects_previous_month(self) -> None:
+        first = self.production("26.12.0")
+        with self.assertRaisesRegex(RuntimeError, r"26\.11\.9.*26\.12\.0"):
+            self.production("26.11.9")
+        self.assertEqual(
+            release.remote_revision("refs/heads/deploy-production"), first
+        )
+
+    def test_production_accepts_next_year(self) -> None:
+        first = self.production("26.12.9")
+        second = self.production("27.1.0")
+        self.assertEqual(self.git("rev-parse", f"{second}^"), first)
+        self.assertEqual(
+            release.remote_revision("refs/heads/deploy-production"), second
+        )
+
+    def test_production_rejects_previous_year(self) -> None:
+        first = self.production("27.1.0")
+        with self.assertRaisesRegex(RuntimeError, r"26\.12\.9.*27\.1\.0"):
+            self.production("26.12.9")
+        self.assertEqual(
+            release.remote_revision("refs/heads/deploy-production"), first
+        )
+
+    def test_invalid_production_version(self) -> None:
+        for version in ("26.12", "26.12.0.1", "26.12.0-dev.123", "26.x.0"):
+            with self.subTest(version=version):
+                with self.assertRaisesRegex(ValueError, "chart_version"):
+                    self.production(version)
+        self.assertIsNone(
+            release.remote_revision("refs/heads/deploy-production")
+        )
+
+    def test_invalid_production_release_metadata(self) -> None:
+        branch = "refs/heads/deploy-production"
+        for data in (
+            None,
+            "{",
+            "[]",
+            "null",
+            "{}",
+            '{"chart_version": 123}',
+            '{"chart_version": "26.12.0-dev.123"}',
+        ):
+            with self.subTest(data=data):
+                if data is not None:
+                    Path("release.json").write_text(data)
+                    self.git("add", "release.json")
+                    self.git("commit", "-qm", "Invalid release")
+                parent = self.git("rev-parse", "HEAD")
+                self.git("push", "-q", "origin", f"HEAD:{branch}")
+                with self.assertRaisesRegex(
+                    (RuntimeError, ValueError), "chart_version"
+                ):
+                    self.production("26.12.0")
+                self.assertEqual(release.remote_revision(branch), parent)
+
+    def test_development_version_suffix(self) -> None:
+        version = "26.12.0-dev.52956546833"
+        self.package("api", version)
+        self.assertIsNotNone(self.publish(version))
+
     def test_unreachable_origin(self) -> None:
         self.git("remote", "set-url", "origin", str(self.root / "missing"))
         with self.assertRaises(RuntimeError):
@@ -418,6 +523,7 @@ class WorkflowTests(unittest.TestCase):
 
     def setUp(self) -> None:
         jobs = self.block(self.workflow.splitlines(), "jobs:")
+        self.validate = self.block(jobs, "  validate-environment:")
         self.gate = self.block(jobs, "  gate:")
         self.deploy = self.block(jobs, "  deploy:")
 
@@ -429,7 +535,53 @@ class WorkflowTests(unittest.TestCase):
             line for line in lines if line.partition(":")[0].rstrip() == key
         ]
 
+    def test_environment_validation(self) -> None:
+        self.assertEqual(
+            self.entries(self.validate, "    runs-on"),
+            ["    runs-on: ubuntu-latest"],
+        )
+        self.assertEqual(self.entries(self.validate, "    environment"), [])
+        self.assertEqual(
+            self.entries(self.validate, "    permissions"),
+            ["    permissions: {}"],
+        )
+        self.assertEqual(self.entries(self.validate, "    if"), [])
+        self.assertEqual(self.entries(self.validate, "      if"), [])
+        step = self.block(self.validate, "    - name: Validate environment")
+        self.assertEqual(
+            self.entries(step, "      shell"), ["      shell: bash"]
+        )
+        self.assertEqual(
+            self.entries(self.validate, "      continue-on-error"), []
+        )
+        self.assertIn(
+            "        ENVIRONMENT: ${{ inputs.environment }}",
+            self.block(self.validate, "      env:"),
+        )
+        script = "\n".join(self.block(self.validate, "      run: |"))
+        self.assertNotIn("${{", script)
+        for name, code in [
+            ("development", 0),
+            ("production", 0),
+            ("staging", 1),
+            ("prod", 1),
+            ("Production", 1),
+            ("", 1),
+            ("production ", 1),
+        ]:
+            with self.subTest(name=name):
+                result = subprocess.run(
+                    ["bash", "-c", script],
+                    env={"ENVIRONMENT": name},
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, code, result.stderr)
+                if code:
+                    self.assertIn("::error::", result.stdout)
+
     def test_environment_gate(self) -> None:
+        self.assertIn("    needs: validate-environment", self.gate)
         self.assertIn("    environment: ${{ inputs.environment }}", self.gate)
         self.assertEqual(
             self.entries(self.gate, "    permissions"), ["    permissions: {}"]

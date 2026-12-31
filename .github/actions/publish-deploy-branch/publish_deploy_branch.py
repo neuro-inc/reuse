@@ -78,6 +78,16 @@ def publish(
     version: str,
     default_branch: str = "master",
 ) -> str | None:
+    def production_version(value: object) -> tuple[int, int, int]:
+        if not isinstance(value, str) or not re.fullmatch(
+            r"[0-9]+\.[0-9]+\.[0-9]+", value
+        ):
+            raise ValueError(
+                "Production chart_version needs three dot-separated integers."
+            )
+        year, month, number = value.split(".")
+        return int(year), int(month), int(number)
+
     source = command("git", "rev-parse", "HEAD")
     reference = f"refs/heads/deploy-{environment}"
     parent = remote_revision(reference)
@@ -85,6 +95,27 @@ def publish(
         command("git", "fetch", "--no-tags", "origin", reference)
         if command("git", "rev-parse", "FETCH_HEAD") != parent:
             raise RuntimeError("Deployment branch changed during publication.")
+    if environment == "production":
+        candidate = production_version(version)
+        if parent:
+            try:
+                previous = json.loads(
+                    command("git", "show", f"{parent}:release.json")
+                )["chart_version"]
+            except (
+                subprocess.CalledProcessError,
+                ValueError,
+                KeyError,
+                TypeError,
+            ) as error:
+                raise RuntimeError(
+                    "Could not read chart_version from "
+                    "deploy-production:release.json."
+                ) from error
+            if candidate < production_version(previous):
+                raise RuntimeError(
+                    f"Production version {version} is older than {previous}."
+                )
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         release = {

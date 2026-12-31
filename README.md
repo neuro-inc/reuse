@@ -112,9 +112,17 @@ python3 -m mypy
 
 Call `.github/workflows/deploy-branch.yaml` after releasing the charts.
 It writes `charts/<chart>/` and `release.json` to `deploy-<environment>`.
-`environment` is `development` or `production`. Development skips commits
-behind the tip of `default_branch` (default `master`) and fails if that
-branch is missing. Production can publish an older release.
+The workflow rejects any `environment` other than `development` or `production`
+before the `gate` job can create a GitHub environment.
+Development skips commits behind the tip of `default_branch` (default
+`master`) and fails if that branch is missing.
+
+Production versions must have three dot-separated integers (for example,
+`26.12.0`). The first publication creates `deploy-production`. Later runs
+must read a valid `chart_version` from `release.json` at the branch tip.
+The workflow compares the three numbers in order and accepts only equal
+or newer versions. To roll back production, use the application history
+in Argo CD.
 
 The `gate` job uses the named GitHub environment in the caller repository.
 GitHub creates the environment on the first run if it is missing. The run

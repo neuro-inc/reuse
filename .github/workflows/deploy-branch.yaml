@@ -32,7 +32,21 @@ permissions:
   statuses: read
 
 jobs:
+  validate-environment:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+    - name: Validate environment
+      shell: bash
+      env:
+        ENVIRONMENT: ${{ inputs.environment }}
+      run: |
+        if [[ "$ENVIRONMENT" != development && "$ENVIRONMENT" != production ]]; then
+          echo "::error::environment must be development or production"
+          exit 1
+        fi
   gate:
+    needs: validate-environment
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
     permissions: {}
