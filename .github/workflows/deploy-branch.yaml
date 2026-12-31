@@ -32,13 +32,31 @@ permissions:
   statuses: read
 
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions: {}
+    steps:
+    - run: 'true'
   deploy:
+    needs: gate
     runs-on: ubuntu-latest
     timeout-minutes: 35
     concurrency:
       group: deploy-branch-${{ github.repository }}-${{ inputs.environment }}
       cancel-in-progress: false
+      queue: max
     steps:
+    - name: Validate Argo CD status creator
+      if: inputs.wait
+      shell: bash
+      env:
+        ARGO_STATUS_CREATOR: ${{ inputs.argo_status_creator }}
+      run: |
+        if [[ "$ARGO_STATUS_CREATOR" != *'[bot]' ]]; then
+          echo "::error::argo_status_creator must end in [bot] when wait is true"
+          exit 1
+        fi
     - name: Checkout commit
       uses: actions/checkout@v4
     - name: Install Helm
@@ -77,16 +95,16 @@ jobs:
         version: ${{ inputs.version }}
         default_branch: ${{ inputs.default_branch }}
     - name: Summarize deployment
-      if: inputs.wait == false
       shell: bash
       env:
         ENVIRONMENT: ${{ inputs.environment }}
         REVISION: ${{ steps.publish.outputs.revision }}
+        WAIT: ${{ inputs.wait }}
       run: |
         {
           echo "Branch: deploy-$ENVIRONMENT"
           echo "Revision: ${REVISION:-skipped (stale source)}"
-          if [[ -n "$REVISION" ]]; then
+          if [[ "$WAIT" == false && -n "$REVISION" ]]; then
             echo "Sync the application in Argo CD"
           fi
         } >> "$GITHUB_STEP_SUMMARY"

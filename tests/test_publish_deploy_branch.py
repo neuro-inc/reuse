@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -399,3 +400,122 @@ class RolloutTests(unittest.TestCase):
             [call.args for call in wait.call_args_list],
             [(self.revision, "api", 2200), (self.revision, "worker", 2200)],
         )
+
+
+class WorkflowTests(unittest.TestCase):
+    workflow = (ACTION.parents[1] / "workflows/deploy-branch.yaml").read_text()
+
+    def block(self, lines: list[str], header: str) -> list[str]:
+        self.assertEqual(lines.count(header), 1, header)
+        start = lines.index(header) + 1
+        indent = len(header) - len(header.lstrip())
+        for end in range(start, len(lines)):
+            line = lines[end]
+            if line.strip() and not line.lstrip().startswith("#"):
+                if not line.startswith(" " * (indent + 1)):
+                    return lines[start:end]
+        return lines[start:]
+
+    def setUp(self) -> None:
+        jobs = self.block(self.workflow.splitlines(), "jobs:")
+        self.gate = self.block(jobs, "  gate:")
+        self.deploy = self.block(jobs, "  deploy:")
+
+    def step(self, name: str) -> list[str]:
+        return self.block(self.deploy, f"    - name: {name}")
+
+    def entries(self, lines: list[str], key: str) -> list[str]:
+        return [
+            line for line in lines if line.partition(":")[0].rstrip() == key
+        ]
+
+    def test_environment_gate(self) -> None:
+        self.assertIn("    environment: ${{ inputs.environment }}", self.gate)
+        self.assertEqual(
+            self.entries(self.gate, "    permissions"), ["    permissions: {}"]
+        )
+        self.assertEqual(self.entries(self.gate, "    if"), [])
+        self.assertIn("    needs: gate", self.deploy)
+        self.assertEqual(self.entries(self.deploy, "    if"), [])
+
+    def test_deploy_queue(self) -> None:
+        concurrency = self.block(self.deploy, "    concurrency:")
+        self.assertEqual(
+            self.entries(concurrency, "      queue"), ["      queue: max"]
+        )
+        self.assertEqual(
+            self.entries(concurrency, "      cancel-in-progress"),
+            ["      cancel-in-progress: false"],
+        )
+
+    def test_creator_before_publication(self) -> None:
+        name = "Validate Argo CD status creator"
+        first = self.deploy.index("    steps:") + 1
+        self.assertEqual(self.deploy[first], f"    - name: {name}")
+        self.assertLess(
+            first, self.deploy.index("    - name: Publish deployment revision")
+        )
+        step = self.step(name)
+        self.assertIn("      if: inputs.wait", step)
+        self.assertEqual(self.entries(step, "      continue-on-error"), [])
+        self.assertIn(
+            "        ARGO_STATUS_CREATOR: ${{ inputs.argo_status_creator }}",
+            self.block(step, "      env:"),
+        )
+
+    def test_creator_script(self) -> None:
+        step = self.step("Validate Argo CD status creator")
+        script = "\n".join(self.block(step, "      run: |"))
+        self.assertNotIn("${{", script)
+        for creator, code in [
+            ("", 1),
+            ("argocd", 1),
+            ("[bot]x", 1),
+            ("robot", 1),
+            ("argo-cd-apolo[bot]", 0),
+        ]:
+            with self.subTest(creator=creator):
+                result = subprocess.run(
+                    ["bash", "-c", script],
+                    env={"ARGO_STATUS_CREATOR": creator},
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, code, result.stderr)
+                if code:
+                    self.assertIn("::error::", result.stdout)
+
+    def test_deployment_summary(self) -> None:
+        publish = self.step("Publish deployment revision")
+        self.assertIn("      id: publish", publish)
+        step = self.step("Summarize deployment")
+        self.assertEqual(self.entries(step, "      if"), [])
+        env = self.block(step, "      env:")
+        self.assertIn("        WAIT: ${{ inputs.wait }}", env)
+        self.assertIn(
+            "        REVISION: ${{ steps.publish.outputs.revision }}", env
+        )
+        script = "\n".join(self.block(step, "      run: |"))
+        for wait in ("true", "false"):
+            for revision in ("abc123", ""):
+                with self.subTest(wait=wait, revision=revision):
+                    summary = self.enterContext(
+                        tempfile.NamedTemporaryFile(mode="w+")
+                    )
+                    subprocess.run(
+                        ["bash", "-c", script],
+                        env={
+                            "ENVIRONMENT": "development",
+                            "REVISION": revision,
+                            "WAIT": wait,
+                            "GITHUB_STEP_SUMMARY": summary.name,
+                        },
+                        check=True,
+                    )
+                    expected = [
+                        "Branch: deploy-development",
+                        f"Revision: {revision or 'skipped (stale source)'}",
+                    ]
+                    if wait == "false" and revision:
+                        expected.append("Sync the application in Argo CD")
+                    self.assertEqual(summary.read().splitlines(), expected)
