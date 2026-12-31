@@ -404,46 +404,69 @@ class RolloutTests(unittest.TestCase):
 
 class WorkflowTests(unittest.TestCase):
     workflow = (ACTION.parents[1] / "workflows/deploy-branch.yaml").read_text()
-    gate, deploy = workflow.split("\n  gate:\n")[1].split("\n  deploy:\n")
 
-    def step(self, name: str) -> str:
-        return self.deploy.split(f"    - name: {name}\n")[1].split(
-            "    - name:"
-        )[0]
+    def block(self, lines: list[str], header: str) -> list[str]:
+        self.assertEqual(lines.count(header), 1, header)
+        start = lines.index(header) + 1
+        indent = len(header) - len(header.lstrip())
+        for end in range(start, len(lines)):
+            line = lines[end]
+            if line.strip() and not line.lstrip().startswith("#"):
+                if not line.startswith(" " * (indent + 1)):
+                    return lines[start:end]
+        return lines[start:]
+
+    def setUp(self) -> None:
+        jobs = self.block(self.workflow.splitlines(), "jobs:")
+        self.gate = self.block(jobs, "  gate:")
+        self.deploy = self.block(jobs, "  deploy:")
+
+    def step(self, name: str) -> list[str]:
+        return self.block(self.deploy, f"    - name: {name}")
+
+    def entries(self, lines: list[str], key: str) -> list[str]:
+        return [
+            line for line in lines if line.partition(":")[0].rstrip() == key
+        ]
 
     def test_environment_gate(self) -> None:
-        self.assertIn(
-            "    environment: ${{ inputs.environment }}\n", self.gate
-        )
-        self.assertIn("    needs: gate\n", self.deploy)
+        self.assertIn("    environment: ${{ inputs.environment }}", self.gate)
+        self.assertIn("    needs: gate", self.deploy)
 
     def test_deploy_queue(self) -> None:
-        concurrency = self.deploy.split("    concurrency:\n")[1].split(
-            "    steps:\n"
-        )[0]
-        self.assertIn("      queue: max\n", concurrency)
-        self.assertIn("      cancel-in-progress: false\n", concurrency)
+        concurrency = self.block(self.deploy, "    concurrency:")
+        self.assertEqual(
+            self.entries(concurrency, "      queue"), ["      queue: max"]
+        )
+        self.assertEqual(
+            self.entries(concurrency, "      cancel-in-progress"),
+            ["      cancel-in-progress: false"],
+        )
 
     def test_creator_before_publication(self) -> None:
         name = "Validate Argo CD status creator"
-        self.assertIn(f"    steps:\n    - name: {name}\n", self.deploy)
+        first = self.deploy.index("    steps:") + 1
+        self.assertEqual(self.deploy[first], f"    - name: {name}")
         self.assertLess(
-            self.deploy.index(name),
-            self.deploy.index("Publish deployment revision"),
+            first, self.deploy.index("    - name: Publish deployment revision")
         )
         step = self.step(name)
-        self.assertIn("      if: inputs.wait\n", step)
+        self.assertIn("      if: inputs.wait", step)
+        self.assertEqual(self.entries(step, "      continue-on-error"), [])
         self.assertIn(
-            "ARGO_STATUS_CREATOR: ${{ inputs.argo_status_creator }}", step
+            "        ARGO_STATUS_CREATOR: ${{ inputs.argo_status_creator }}",
+            self.block(step, "      env:"),
         )
 
     def test_creator_script(self) -> None:
         step = self.step("Validate Argo CD status creator")
-        script = step.split("run: |\n")[1]
+        script = "\n".join(self.block(step, "      run: |"))
         self.assertNotIn("${{", script)
         for creator, code in [
             ("", 1),
             ("argocd", 1),
+            ("[bot]x", 1),
+            ("robot", 1),
             ("argo-cd-apolo[bot]", 0),
         ]:
             with self.subTest(creator=creator):
@@ -458,10 +481,16 @@ class WorkflowTests(unittest.TestCase):
                     self.assertIn("::error::", result.stdout)
 
     def test_deployment_summary(self) -> None:
+        publish = self.step("Publish deployment revision")
+        self.assertIn("      id: publish", publish)
         step = self.step("Summarize deployment")
-        self.assertNotIn("      if:", step)
-        self.assertIn("WAIT: ${{ inputs.wait }}", step)
-        script = step.split("run: |\n")[1]
+        self.assertEqual(self.entries(step, "      if"), [])
+        env = self.block(step, "      env:")
+        self.assertIn("        WAIT: ${{ inputs.wait }}", env)
+        self.assertIn(
+            "        REVISION: ${{ steps.publish.outputs.revision }}", env
+        )
+        script = "\n".join(self.block(step, "      run: |"))
         for wait in ("true", "false"):
             for revision in ("abc123", ""):
                 with self.subTest(wait=wait, revision=revision):
