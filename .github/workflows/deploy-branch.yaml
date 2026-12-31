@@ -69,7 +69,7 @@ jobs:
     - name: Publish deployment revision
       id: publish
       uses: >-
-        neuro-inc/reuse/.github/actions/publish-deploy-branch@6c2fe5c8cf6444cb42ca6305f3de71759c896b48
+        neuro-inc/reuse/.github/actions/publish-deploy-branch@ff7ae32f9b29a810815b4326d9091f265a54de1c
       with:
         environment: ${{ inputs.environment }}
         charts: ${{ inputs.helm_charts }}
@@ -93,7 +93,7 @@ jobs:
     - name: Wait for Argo CD
       if: inputs.wait && steps.publish.outputs.deploy == 'true'
       uses: >-
-        neuro-inc/reuse/.github/actions/publish-deploy-branch@6c2fe5c8cf6444cb42ca6305f3de71759c896b48
+        neuro-inc/reuse/.github/actions/publish-deploy-branch@ff7ae32f9b29a810815b4326d9091f265a54de1c
       env:
         GH_TOKEN: ${{ github.token }}
         ARGO_STATUS_CREATOR: ${{ inputs.argo_status_creator }}
