@@ -431,7 +431,12 @@ class WorkflowTests(unittest.TestCase):
 
     def test_environment_gate(self) -> None:
         self.assertIn("    environment: ${{ inputs.environment }}", self.gate)
+        self.assertEqual(
+            self.entries(self.gate, "    permissions"), ["    permissions: {}"]
+        )
+        self.assertEqual(self.entries(self.gate, "    if"), [])
         self.assertIn("    needs: gate", self.deploy)
+        self.assertEqual(self.entries(self.deploy, "    if"), [])
 
     def test_deploy_queue(self) -> None:
         concurrency = self.block(self.deploy, "    concurrency:")
