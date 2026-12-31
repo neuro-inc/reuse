@@ -114,9 +114,13 @@ Call `.github/workflows/deploy-branch.yaml` after releasing the charts.
 It writes `charts/<chart>/` and `release.json` to `deploy-<environment>`.
 `environment` is `development` or `production`. Development skips commits
 behind the tip of `default_branch` (default `master`) and fails if that
-branch is missing. Production can publish an older release. Runs for one
-environment of a repository do not overlap, and the job stops after 35
-minutes.
+branch is missing. Production can publish an older release.
+
+The `gate` job uses the named GitHub environment in the caller repository.
+GitHub creates the environment on the first run if it is missing. The run
+waits until the environment's protection rules are satisfied. After the gate,
+up to 100 deploy jobs can queue for the same repository and environment.
+They run one at a time, each with a 35-minute timeout.
 
 ```yaml
 jobs:
@@ -137,3 +141,5 @@ Use the same chart names and `helm_chart_repo_prefix` as the release job.
 By default, sync manually in Argo CD. To wait for each
 `continuous-delivery/<chart>-<environment>` status, set `wait: true` and
 `argo_status_creator` to the Argo CD GitHub App login ending in `[bot]`.
+When `wait` is true, the deploy job rejects a missing or invalid suffix
+before checkout and publication.

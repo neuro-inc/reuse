@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -399,3 +400,88 @@ class RolloutTests(unittest.TestCase):
             [call.args for call in wait.call_args_list],
             [(self.revision, "api", 2200), (self.revision, "worker", 2200)],
         )
+
+
+class WorkflowTests(unittest.TestCase):
+    workflow = (ACTION.parents[1] / "workflows/deploy-branch.yaml").read_text()
+    gate, deploy = workflow.split("\n  gate:\n")[1].split("\n  deploy:\n")
+
+    def step(self, name: str) -> str:
+        return self.deploy.split(f"    - name: {name}\n")[1].split(
+            "    - name:"
+        )[0]
+
+    def test_environment_gate(self) -> None:
+        self.assertIn(
+            "    environment: ${{ inputs.environment }}\n", self.gate
+        )
+        self.assertIn("    needs: gate\n", self.deploy)
+
+    def test_deploy_queue(self) -> None:
+        concurrency = self.deploy.split("    concurrency:\n")[1].split(
+            "    steps:\n"
+        )[0]
+        self.assertIn("      queue: max\n", concurrency)
+        self.assertIn("      cancel-in-progress: false\n", concurrency)
+
+    def test_creator_before_publication(self) -> None:
+        name = "Validate Argo CD status creator"
+        self.assertIn(f"    steps:\n    - name: {name}\n", self.deploy)
+        self.assertLess(
+            self.deploy.index(name),
+            self.deploy.index("Publish deployment revision"),
+        )
+        step = self.step(name)
+        self.assertIn("      if: inputs.wait\n", step)
+        self.assertIn(
+            "ARGO_STATUS_CREATOR: ${{ inputs.argo_status_creator }}", step
+        )
+
+    def test_creator_script(self) -> None:
+        step = self.step("Validate Argo CD status creator")
+        script = step.split("run: |\n")[1]
+        self.assertNotIn("${{", script)
+        for creator, code in [
+            ("", 1),
+            ("argocd", 1),
+            ("argo-cd-apolo[bot]", 0),
+        ]:
+            with self.subTest(creator=creator):
+                result = subprocess.run(
+                    ["bash", "-c", script],
+                    env={"ARGO_STATUS_CREATOR": creator},
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, code, result.stderr)
+                if code:
+                    self.assertIn("::error::", result.stdout)
+
+    def test_deployment_summary(self) -> None:
+        step = self.step("Summarize deployment")
+        self.assertNotIn("      if:", step)
+        self.assertIn("WAIT: ${{ inputs.wait }}", step)
+        script = step.split("run: |\n")[1]
+        for wait in ("true", "false"):
+            for revision in ("abc123", ""):
+                with self.subTest(wait=wait, revision=revision):
+                    summary = self.enterContext(
+                        tempfile.NamedTemporaryFile(mode="w+")
+                    )
+                    subprocess.run(
+                        ["bash", "-c", script],
+                        env={
+                            "ENVIRONMENT": "development",
+                            "REVISION": revision,
+                            "WAIT": wait,
+                            "GITHUB_STEP_SUMMARY": summary.name,
+                        },
+                        check=True,
+                    )
+                    expected = [
+                        "Branch: deploy-development",
+                        f"Revision: {revision or 'skipped (stale source)'}",
+                    ]
+                    if wait == "false" and revision:
+                        expected.append("Sync the application in Argo CD")
+                    self.assertEqual(summary.read().splitlines(), expected)
